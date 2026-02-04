@@ -441,6 +441,7 @@ int tnet_transport_remove_socket(const tnet_transport_handle_t *handle, tnet_fd_
 tsk_size_t tnet_transport_send(const tnet_transport_handle_t *handle, tnet_fd_t from, const void* buf, tsk_size_t size)
 {
     tnet_transport_t *transport = (tnet_transport_t*)handle;
+    transport_context_t *context;
     int numberOfBytesSent = 0;
 
     if (!transport) {
@@ -448,8 +449,23 @@ tsk_size_t tnet_transport_send(const tnet_transport_handle_t *handle, tnet_fd_t 
         goto bail;
     }
 
-    const transport_socket_xt* sock = getSocket(transport->context, from);
-    if (sock && sock->cf_write_stream && TNET_SOCKET_TYPE_IS_STREAM(sock->type) && sock->cf_write_stream) {
+    context = (transport_context_t*)transport->context;
+    if (!context) {
+        TSK_DEBUG_ERROR("Invalid transport context.");
+        goto bail;
+    }
+
+    /* Lock context to prevent socket from being removed during send */
+    tsk_safeobj_lock(context);
+
+    const transport_socket_xt* sock = getSocket(context, from);
+    if (!sock) {
+        TSK_DEBUG_WARN("Socket with fd=%d not found (may have been removed)", from);
+        tsk_safeobj_unlock(context);
+        goto bail;
+    }
+
+    if (sock->cf_write_stream && TNET_SOCKET_TYPE_IS_STREAM(sock->type)) {
         int sent = 0, to_send;
         const uint8_t* buff_ptr = (const uint8_t*)buf;
         // on iOS when TLS is enabled sending more than 1024 bytes could fails
@@ -457,33 +473,59 @@ tsk_size_t tnet_transport_send(const tnet_transport_handle_t *handle, tnet_fd_t 
 
         to_send = (int)TSK_MIN(max_size_to_send, size);
 
-        if (CFWriteStreamGetStatus(sock->cf_write_stream) == kCFStreamStatusNotOpen) {
+        /* Check stream status before operating */
+        CFStreamStatus write_status = CFWriteStreamGetStatus(sock->cf_write_stream);
+        if (write_status == kCFStreamStatusClosed ||
+            write_status == kCFStreamStatusError ||
+            write_status == kCFStreamStatusAtEnd) {
+            TSK_DEBUG_WARN("CFWriteStream is not in a valid state (status=%ld), fd=%d", (long)write_status, from);
+            tsk_safeobj_unlock(context);
+            goto bail;
+        }
+
+        if (write_status == kCFStreamStatusNotOpen) {
             if(!CFWriteStreamOpen(sock->cf_write_stream)) {
                 TSK_DEBUG_ERROR("CFWriteStreamOpen() failed");
+                tsk_safeobj_unlock(context);
                 return numberOfBytesSent;
             }
         }
-        if (CFReadStreamGetStatus(sock->cf_read_stream) == kCFStreamStatusNotOpen) {
-            if(!CFReadStreamOpen(sock->cf_read_stream)) {
-                TSK_DEBUG_ERROR("CFReadStreamOpen() failed");
-                return numberOfBytesSent;
+
+        /* Also check read stream if available */
+        if (sock->cf_read_stream) {
+            CFStreamStatus read_status = CFReadStreamGetStatus(sock->cf_read_stream);
+            if (read_status == kCFStreamStatusNotOpen) {
+                if(!CFReadStreamOpen(sock->cf_read_stream)) {
+                    TSK_DEBUG_ERROR("CFReadStreamOpen() failed");
+                    tsk_safeobj_unlock(context);
+                    return numberOfBytesSent;
+                }
             }
         }
+
         while (to_send > 0 && (sent = (int)CFWriteStreamWrite(sock->cf_write_stream, &buff_ptr[numberOfBytesSent], (CFIndex) to_send)) > 0) {
             numberOfBytesSent += sent;
             to_send = (int)TSK_MIN(max_size_to_send, (size - numberOfBytesSent));
         }
         if(sent < 0) {
             TNET_PRINT_LAST_ERROR("Send have failed");
+            tsk_safeobj_unlock(context);
             goto bail;
         }
     }
     else {
+        /* For non-stream sockets, unlock before blocking send() call */
+        tsk_safeobj_unlock(context);
         if ((numberOfBytesSent = (int)send(from, buf, size, 0)) < size) {
             TNET_PRINT_LAST_ERROR("Send have failed");
             goto bail;
         }
+        /* Skip the unlock below since we already unlocked */
+        transport->bytes_out += numberOfBytesSent;
+        return numberOfBytesSent;
     }
+
+    tsk_safeobj_unlock(context);
 
 bail:
     transport->bytes_out += numberOfBytesSent;
@@ -948,7 +990,7 @@ void __CFWriteStreamClientCallBack(CFWriteStreamRef stream, CFStreamEventType ev
         break;
     }
     case kCFStreamEventCanAcceptBytes: {
-        // To avoid blocking, call this function only if CFWriteStreamCanAcceptBytes returns true or after the stream’s client (set with CFWriteStreamSetClient) is notified of a kCFStreamEventCanAcceptBytes event.
+        // To avoid blocking, call this function only if CFWriteStreamCanAcceptBytes returns true or after the stream's client (set with CFWriteStreamSetClient) is notified of a kCFStreamEventCanAcceptBytes event.
         TSK_DEBUG_INFO("__CFWriteStreamClientCallBack --> kCFStreamEventCanAcceptBytes(fd=%d)", sock->fd);
         // Check SSL certificates
         if (TNET_SOCKET_TYPE_IS_TLS(sock->type) && transport->tls.verify) {
