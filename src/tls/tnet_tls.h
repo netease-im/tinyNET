@@ -48,6 +48,24 @@ TNET_BEGIN_DECLS
 typedef void tnet_tls_socket_handle_t;
 struct ssl_ctx_st;
 
+typedef struct tnet_tls_options_s {
+    const char* ca;
+    const char* pbk;
+    const char* pvk;
+    tsk_bool_t verify;
+    tsk_bool_t verify_hostname;
+    const char* server_name;
+} tnet_tls_options_t;
+
+typedef enum tnet_tls_socket_event_type_e {
+    tnet_tls_socket_event_type_handshake_started,
+    tnet_tls_socket_event_type_handshake_succeed,
+    tnet_tls_socket_event_type_handshake_failed
+}
+tnet_tls_socket_event_type_t;
+
+typedef int (*tnet_tls_socket_cb_f)(const void* usrdata, tnet_tls_socket_event_type_t e, const tnet_tls_socket_handle_t* handle);
+
 int tnet_tls_socket_connect(tnet_tls_socket_handle_t* self);
 int tnet_tls_socket_accept(tnet_tls_socket_handle_t* self);
 int tnet_tls_socket_write(tnet_tls_socket_handle_t* self, const void* data, tsk_size_t size);
@@ -56,6 +74,14 @@ int tnet_tls_socket_recv(tnet_tls_socket_handle_t* self, void** data, tsk_size_t
 
 TINYNET_API tsk_bool_t tnet_tls_is_supported();
 TINYNET_API tnet_tls_socket_handle_t* tnet_tls_socket_create(tnet_fd_t fd, struct ssl_ctx_st* ssl_ctx);
+TINYNET_API tnet_tls_socket_handle_t* tnet_tls_socket_create_ex(tnet_fd_t fd, struct ssl_ctx_st* ssl_ctx, const struct tnet_tls_options_s* options);
+TINYNET_API int tnet_tls_socket_set_callback(tnet_tls_socket_handle_t* handle, const void* usrdata, tnet_tls_socket_cb_f func);
+TINYNET_API int tnet_tls_socket_set_connect_state(tnet_tls_socket_handle_t* self);
+TINYNET_API int tnet_tls_socket_set_accept_state(tnet_tls_socket_handle_t* self);
+TINYNET_API tnet_fd_t tnet_tls_socket_get_fd(const tnet_tls_socket_handle_t* self);
+TINYNET_API tsk_bool_t tnet_tls_socket_is_handshake_finished(const tnet_tls_socket_handle_t* self);
+TINYNET_API const char* tnet_tls_socket_get_last_error(const tnet_tls_socket_handle_t* self);
+TINYNET_API int tnet_tls_socket_get_last_error_code(const tnet_tls_socket_handle_t* self);
 
 TINYNET_GEXTERN const tsk_object_def_t *tnet_tls_socket_def_t;
 

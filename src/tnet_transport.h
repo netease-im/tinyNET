@@ -50,6 +50,10 @@ typedef enum tnet_transport_event_type_e {
     event_accepted,
     event_brokenpipe, // iOS: UDP sockets closed, to be restored now that the app is on foreground
 
+    event_tls_handshake_started,
+    event_tls_handshake_succeed,
+    event_tls_handshake_failed,
+
     event_dtls_handshake_started,
     event_dtls_handshake_succeed,
     event_dtls_handshake_failed,
@@ -67,6 +71,8 @@ typedef struct tnet_transport_event_s {
 
     void* data;
     tsk_size_t size;
+    int error_code;
+    char* error_detail;
 
     const void* callback_data;
     tnet_fd_t local_fd;
@@ -77,7 +83,9 @@ tnet_transport_event_t;
 typedef int (*tnet_transport_cb_f)(const tnet_transport_event_t* e);
 struct tnet_proxyinfo_s;
 
+TINYNET_API int tnet_transport_tls_set_options(tnet_transport_handle_t *self, const tnet_tls_options_t* options);
 TINYNET_API int tnet_transport_tls_set_certs(tnet_transport_handle_t *self, const char* ca, const char* pbk, const char* pvk, tsk_bool_t verify);
+TINYNET_API int tnet_transport_tls_do_handshake(tnet_transport_handle_t *handle, tnet_fd_t fd);
 TINYNET_API int tnet_transport_start(tnet_transport_handle_t* transport);
 TINYNET_API int tnet_transport_issecure(const tnet_transport_handle_t *handle);
 TINYNET_API const char* tnet_transport_get_description(const tnet_transport_handle_t *handle);
@@ -153,6 +161,8 @@ typedef struct tnet_transport_s {
         char* pbk;
         tsk_bool_t enabled;
         tsk_bool_t verify; // whether to verify client/server certificate
+        tsk_bool_t verify_hostname;
+        char* server_name;
         struct ssl_ctx_st *ctx_client;
         struct ssl_ctx_st *ctx_server;
     } tls;
@@ -187,4 +197,3 @@ TINYNET_GEXTERN const tsk_object_def_t *tnet_transport_context_def_t;
 TNET_END_DECLS
 
 #endif /* TNET_SERVER_H */
-

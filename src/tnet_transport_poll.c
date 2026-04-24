@@ -80,6 +80,7 @@ transport_context_t;
 static transport_socket_xt* getSocket(transport_context_t *context, tnet_fd_t fd);
 static int addSocket(tnet_fd_t fd, tnet_socket_type_t type, tnet_transport_t *transport, tsk_bool_t take_ownership, tsk_bool_t is_client, tnet_tls_socket_handle_t* tlsHandle);
 static int removeSocket(int index, transport_context_t *context);
+extern int tnet_transport_tls_set_socket_callback(tnet_transport_t *transport, tnet_tls_socket_handle_t* handle);
 
 
 int tnet_transport_add_socket_2(const tnet_transport_handle_t *handle, tnet_fd_t fd, tnet_socket_type_t type, tsk_bool_t take_ownership, tsk_bool_t isClient, tnet_tls_socket_handle_t* tlsHandle, const char* dst_host, tnet_port_t dst_port, struct tnet_proxyinfo_s* proxy_info)
@@ -330,8 +331,18 @@ int addSocket(tnet_fd_t fd, tnet_socket_type_t type, tnet_transport_t *transport
             }
             else {
 #if HAVE_OPENSSL
-                sock->tlshandle = tnet_tls_socket_create(sock->fd, is_client ? transport->tls.ctx_client : transport->tls.ctx_server);
+                tnet_tls_options_t tls_options = { transport->tls.ca, transport->tls.pbk, transport->tls.pvk, transport->tls.verify, transport->tls.verify_hostname, transport->tls.server_name };
+                sock->tlshandle = tnet_tls_socket_create_ex(sock->fd, is_client ? transport->tls.ctx_client : transport->tls.ctx_server, &tls_options);
 #endif
+            }
+            if (sock->tlshandle) {
+                if (is_client) {
+                    tnet_tls_socket_set_connect_state(sock->tlshandle);
+                }
+                else {
+                    tnet_tls_socket_set_accept_state(sock->tlshandle);
+                }
+                tnet_transport_tls_set_socket_callback(transport, sock->tlshandle);
             }
         }
 
@@ -705,7 +716,7 @@ void *tnet_transport_mainthread(void *param)
                     if(remove_socket) {
                         fd = active_socket->fd;
                         tnet_transport_remove_socket(transport, &active_socket->fd);
-                        TSK_RUNNABLE_ENQUEUE(transport, event_closed, transport->callback_data, fd);
+                        // Avoid posting a stale close event after the socket has been removed.
                         continue;
                     }
                     goto TNET_POLLIN_DONE;
@@ -737,14 +748,14 @@ void *tnet_transport_mainthread(void *param)
                 if (active_socket->tlshandle) {
                     int isEncrypted;
                     tsk_size_t tlslen = len;
-                    if ((ret = tnet_tls_socket_recv(active_socket->tlshandle, &buffer, &tlslen, &isEncrypted)) == 0) {
+                    ret = tnet_tls_socket_recv(active_socket->tlshandle, &buffer, &tlslen, &isEncrypted);
+                    if (ret == 0) {
                         if (isEncrypted) {
                             TSK_FREE(buffer);
                             goto TNET_POLLIN_DONE;
                         }
-                        if (ret == 0) {
-                            len = ret = tlslen;
-                        }
+                        len = tlslen;
+                        ret = (int)tlslen;
                     }
                 }
                 else {
@@ -801,7 +812,7 @@ TNET_POLLIN_DONE:
                     TSK_DEBUG_INFO("NETWORK EVENT FOR SERVER [%s] -- TNET_POLLHUP(%d)", transport->description, fd);
 
                     tnet_transport_remove_socket(transport, &active_socket->fd);
-                    TSK_RUNNABLE_ENQUEUE(transport, event_closed, transport->callback_data, fd);
+                    // Avoid posting a stale close event after the socket has been removed.
                     continue;
                 }
             }
@@ -906,5 +917,3 @@ static const tsk_object_def_t tnet_transport_context_def_s = {
 const tsk_object_def_t *tnet_transport_context_def_t = &tnet_transport_context_def_s;
 
 #endif /* HAVE_POLL_H */
-
-

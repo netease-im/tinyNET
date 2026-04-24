@@ -70,6 +70,7 @@ extern int tnet_transport_stop(tnet_transport_t *transport);
 
 static void* TSK_STDCALL run(void* self);
 static int _tnet_transport_dtls_cb(const void* usrdata, tnet_dtls_socket_event_type_t e, const tnet_dtls_socket_handle_t* handle, const void* data, tsk_size_t size);
+static int _tnet_transport_tls_cb(const void* usrdata, tnet_tls_socket_event_type_t tls_e, const tnet_tls_socket_handle_t* handle);
 
 static int _tnet_transport_ssl_init(tnet_transport_t* transport)
 {
@@ -227,27 +228,28 @@ tnet_transport_event_t* tnet_transport_event_create(tnet_transport_event_type_t 
     return tsk_object_new(tnet_transport_event_def_t, type, callback_data, fd);
 }
 
-int tnet_transport_tls_set_certs(tnet_transport_handle_t *handle, const char* ca, const char* pbk, const char* pvk, tsk_bool_t verify)
+int tnet_transport_tls_set_options(tnet_transport_handle_t *handle, const tnet_tls_options_t* options)
 {
     tnet_transport_t *transport = handle;
     static const char* ssl_password = tsk_null;
 
-    if (!transport) {
+    if (!transport || !options) {
         TSK_DEBUG_ERROR("Invalid parameter");
         return -1;
     }
 
-    tsk_strupdate(&transport->tls.ca, ca);
-    tsk_strupdate(&transport->tls.pvk, pvk);
-    tsk_strupdate(&transport->tls.pbk, pbk);
-    transport->tls.verify = verify;
+    tsk_strupdate(&transport->tls.ca, options->ca);
+    tsk_strupdate(&transport->tls.pvk, options->pvk);
+    tsk_strupdate(&transport->tls.pbk, options->pbk);
+    tsk_strupdate(&transport->tls.server_name, options->server_name);
+    transport->tls.verify = options->verify;
+    transport->tls.verify_hostname = options->verify_hostname;
 
 #if HAVE_OPENSSL
     {
         int32_t i, ret;
         SSL_CTX* contexts[3] = { tsk_null };
 
-        /* init DTLS/TLS contexts */
         if ((ret = _tnet_transport_ssl_init(transport))) {
             return ret;
         }
@@ -258,7 +260,6 @@ int tnet_transport_tls_set_certs(tnet_transport_handle_t *handle, const char* ca
         }
         if (transport->dtls.enabled) {
             contexts[2] = transport->dtls.ctx;
-            /* Reset fingerprints */
             memset(transport->dtls.fingerprints, 0, sizeof(transport->dtls.fingerprints));
         }
 
@@ -268,37 +269,62 @@ int tnet_transport_tls_set_certs(tnet_transport_handle_t *handle, const char* ca
             }
             SSL_CTX_set_verify(contexts[i], transport->tls.verify ? (SSL_VERIFY_PEER | SSL_VERIFY_FAIL_IF_NO_PEER_CERT) : SSL_VERIFY_NONE, tsk_null);
             if (!tsk_strnullORempty(transport->tls.pbk) || !tsk_strnullORempty(transport->tls.pvk) || !tsk_strnullORempty(transport->tls.ca)) {
-                /* Sets Public key (cert) */
                 if (!tsk_strnullORempty(transport->tls.pbk) && (ret = SSL_CTX_use_certificate_file(contexts[i], transport->tls.pbk, SSL_FILETYPE_PEM)) != 1) {
                     TSK_DEBUG_ERROR("SSL_CTX_use_certificate_file failed [%d,%s]", ret, ERR_error_string(ERR_get_error(), tsk_null));
                     return -3;
                 }
-                /*Sets the password of the private key*/
                 if (!tsk_strnullORempty(ssl_password)) {
                     SSL_CTX_set_default_passwd_cb_userdata(contexts[i], (void*)ssl_password);
                 }
-
-                /* Sets Private key (cert) */
                 if (!tsk_strnullORempty(transport->tls.pvk) && (ret = SSL_CTX_use_PrivateKey_file(contexts[i], transport->tls.pvk, SSL_FILETYPE_PEM)) != 1) {
                     TSK_DEBUG_ERROR("SSL_CTX_use_PrivateKey_file failed [%d,%s]", ret, ERR_error_string(ERR_get_error(), tsk_null));
                     return -4;
                 }
-                /* Checks private key */
                 if (!tsk_strnullORempty(transport->tls.pvk) && SSL_CTX_check_private_key(contexts[i]) == 0) {
                     TSK_DEBUG_ERROR("SSL_CTX_check_private_key failed [%d,%s]", ret, ERR_error_string(ERR_get_error(), tsk_null));
                     return -5;
                 }
-                /* Sets trusted CAs and CA file */
-                if (!tsk_strnullORempty(transport->tls.ca) && (ret = SSL_CTX_load_verify_locations(contexts[i], transport->tls.ca, /*tlsdir_cas*/tsk_null)) != 1) {
+                if (!tsk_strnullORempty(transport->tls.ca) && (ret = SSL_CTX_load_verify_locations(contexts[i], transport->tls.ca, tsk_null)) != 1) {
                     TSK_DEBUG_ERROR("SSL_CTX_load_verify_locations failed [%d, %s]", ret, ERR_error_string(ERR_get_error(), tsk_null));
                     return -5;
                 }
             }
         }
     }
-#endif /* HAVE_OPENSSL */
+#endif
 
     return 0;
+}
+
+int tnet_transport_tls_set_certs(tnet_transport_handle_t *handle, const char* ca, const char* pbk, const char* pvk, tsk_bool_t verify)
+{
+    tnet_tls_options_t options;
+    memset(&options, 0, sizeof(options));
+    options.ca = ca;
+    options.pbk = pbk;
+    options.pvk = pvk;
+    options.verify = verify;
+    options.verify_hostname = tsk_false;
+    options.server_name = tsk_null;
+    return tnet_transport_tls_set_options(handle, &options);
+}
+
+int tnet_transport_tls_do_handshake(tnet_transport_handle_t *handle, tnet_fd_t fd)
+{
+    const tnet_tls_socket_handle_t* tls_handle;
+
+    if (!handle) {
+        TSK_DEBUG_ERROR("Invalid parameter");
+        return -1;
+    }
+    if (!(tls_handle = tnet_transport_get_tlshandle(handle, fd))) {
+        TSK_DEBUG_ERROR("No TLS handle associated with fd=%d", fd);
+        return -2;
+    }
+    if (tnet_tls_socket_is_handshake_finished(tls_handle)) {
+        return 0;
+    }
+    return tnet_tls_socket_connect((tnet_tls_socket_handle_t*)tls_handle);
 }
 
 int tnet_transport_start(tnet_transport_handle_t* handle)
@@ -866,14 +892,15 @@ tnet_fd_t tnet_transport_connectto_3(const tnet_transport_handle_t *handle, stru
         static const tsk_bool_t __isClient = tsk_true;
         if (TNET_SOCKET_TYPE_IS_TLS(to_type) || TNET_SOCKET_TYPE_IS_WSS(to_type)) {
 #if HAVE_OPENSSL
-            tls_handle = tnet_tls_socket_create(fd, transport->tls.ctx_client);
+            tnet_tls_options_t tls_options = { transport->tls.ca, transport->tls.pbk, transport->tls.pvk, transport->tls.verify, transport->tls.verify_hostname, transport->tls.server_name };
+            tls_handle = tnet_tls_socket_create_ex(fd, transport->tls.ctx_client, &tls_options);
+            if (tls_handle) {
+                tnet_tls_socket_set_connect_state(tls_handle);
+                tnet_tls_socket_set_callback(tls_handle, transport, _tnet_transport_tls_cb);
+            }
             if (socket) {
                 TSK_OBJECT_SAFE_FREE(socket->tlshandle);
                 socket->tlshandle = tsk_object_ref(tls_handle);
-            }
-            if ((status = tnet_tls_socket_connect(tls_handle))) {
-                tnet_sockfd_close(&fd);
-                goto bail;
             }
 #endif
         }
@@ -957,6 +984,13 @@ int tnet_transport_shutdown(tnet_transport_handle_t* handle)
     }
 }
 
+int tnet_transport_tls_set_socket_callback(tnet_transport_t *transport, tnet_tls_socket_handle_t* handle)
+{
+    if (!transport || !handle) {
+        return -1;
+    }
+    return tnet_tls_socket_set_callback(handle, transport, _tnet_transport_tls_cb);
+}
 
 static int _tnet_transport_dtls_cb(const void* usrdata, tnet_dtls_socket_event_type_t dtls_e, const tnet_dtls_socket_handle_t* handle, const void* data, tsk_size_t size)
 {
@@ -1009,6 +1043,50 @@ static int _tnet_transport_dtls_cb(const void* usrdata, tnet_dtls_socket_event_t
             else {
                 TSK_DEBUG_INFO("Delivering network event synchronously.");
                 // network transport not started (happens when TURN is using the sockets instead of the RTP manager)
+                if (transport->callback) {
+                    transport->callback(e);
+                }
+                TSK_OBJECT_SAFE_FREE(e);
+            }
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int _tnet_transport_tls_cb(const void* usrdata, tnet_tls_socket_event_type_t tls_e, const tnet_tls_socket_handle_t* handle)
+{
+    tnet_transport_t *transport = (tnet_transport_t*)usrdata;
+    if (transport) {
+        tnet_transport_event_type_t t_e;
+        tnet_transport_event_t* e;
+        tnet_fd_t fd = tnet_tls_socket_get_fd(handle);
+
+        switch (tls_e) {
+        case tnet_tls_socket_event_type_handshake_started:
+            t_e = event_tls_handshake_started;
+            break;
+        case tnet_tls_socket_event_type_handshake_succeed:
+            t_e = event_tls_handshake_succeed;
+            break;
+        case tnet_tls_socket_event_type_handshake_failed:
+            t_e = event_tls_handshake_failed;
+            break;
+        default:
+            TSK_DEBUG_ERROR("TLS event = %d ignored", tls_e);
+            return -1;
+        }
+
+        if ((e = tnet_transport_event_create(t_e, transport->callback_data, fd))) {
+            if (t_e == event_tls_handshake_failed) {
+                e->error_code = tnet_tls_socket_get_last_error_code(handle);
+                e->error_detail = tsk_strdup(tnet_tls_socket_get_last_error(handle));
+            }
+            if (TSK_RUNNABLE(transport)->initialized && TSK_RUNNABLE(transport)->running && TSK_RUNNABLE(transport)->started) {
+                TSK_RUNNABLE_ENQUEUE_OBJECT_SAFE(TSK_RUNNABLE(transport), e);
+            }
+            else {
+                TSK_DEBUG_INFO("Delivering network event synchronously.");
                 if (transport->callback) {
                     transport->callback(e);
                 }
@@ -1096,6 +1174,7 @@ static tsk_object_t* tnet_transport_dtor(tsk_object_t * self)
         TSK_FREE(transport->tls.ca);
         TSK_FREE(transport->tls.pbk);
         TSK_FREE(transport->tls.pvk);
+        TSK_FREE(transport->tls.server_name);
         _tnet_transport_ssl_deinit(transport); // openssl contexts
 
         TSK_DEBUG_INFO("*** Transport (%s) destroyed ***", transport->description);
@@ -1125,6 +1204,8 @@ static tsk_object_t* tnet_transport_event_ctor(tsk_object_t * self, va_list * ap
         e->type = va_arg(*app, tnet_transport_event_type_t);
         e->callback_data = va_arg(*app, const void*);
         e->local_fd = va_arg(*app, tnet_fd_t);
+        e->error_code = 0;
+        e->error_detail = tsk_null;
     }
     return self;
 }
@@ -1134,6 +1215,7 @@ static tsk_object_t* tnet_transport_event_dtor(tsk_object_t * self)
     tnet_transport_event_t *e = self;
     if (e) {
         TSK_FREE(e->data);
+        TSK_FREE(e->error_detail);
     }
 
     return self;
@@ -1146,4 +1228,3 @@ static const tsk_object_def_t tnet_transport_event_def_s = {
     0,
 };
 const tsk_object_def_t *tnet_transport_event_def_t = &tnet_transport_event_def_s;
-

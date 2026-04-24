@@ -43,9 +43,21 @@ typedef struct tnet_tls_socket_s {
     SSL *ssl;
 #endif
 
+    int last_error_code;
+    char* last_error;
+    tsk_bool_t handshake_started;
+    tsk_bool_t handshake_completed;
+    tsk_bool_t handshake_failed_notified;
+    struct {
+        const void* usrdata;
+        tnet_tls_socket_cb_f func;
+    } cb;
+
     TSK_DECLARE_SAFEOBJ;
 }
 tnet_tls_socket_t;
+
+#define _tnet_tls_socket_raise_event(self, type) ((self) && (self)->cb.func ? (self)->cb.func((self)->cb.usrdata, (type), (self)) : 0)
 
 tsk_bool_t tnet_tls_is_supported()
 {
@@ -56,7 +68,76 @@ tsk_bool_t tnet_tls_is_supported()
 #endif
 }
 
-tnet_tls_socket_handle_t* tnet_tls_socket_create(tnet_fd_t fd, struct ssl_ctx_st* ssl_ctx)
+static void _tnet_tls_socket_set_error(tnet_tls_socket_t* socket, int code, const char* detail)
+{
+    if (!socket) {
+        return;
+    }
+    socket->last_error_code = code;
+    tsk_strupdate(&socket->last_error, detail);
+}
+
+static void _tnet_tls_socket_set_error_from_openssl(tnet_tls_socket_t* socket, int code, const char* fallback)
+{
+#if !HAVE_OPENSSL
+    (void)socket; (void)code; (void)fallback;
+#else
+    unsigned long err = ERR_get_error();
+    const char* detail = fallback;
+    if (socket && socket->ssl) {
+        long verify_result = SSL_get_verify_result(socket->ssl);
+        if (verify_result != X509_V_OK) {
+            detail = X509_verify_cert_error_string(verify_result);
+        }
+    }
+    if (err) {
+        detail = ERR_error_string(err, tsk_null);
+    }
+    _tnet_tls_socket_set_error(socket, code, detail);
+#endif
+}
+
+static void _tnet_tls_socket_signal_handshake_started(tnet_tls_socket_t* socket)
+{
+    if (!socket || socket->handshake_started || socket->handshake_completed || socket->handshake_failed_notified) {
+        return;
+    }
+    socket->handshake_started = tsk_true;
+    _tnet_tls_socket_raise_event(socket, tnet_tls_socket_event_type_handshake_started);
+}
+
+static void _tnet_tls_socket_signal_handshake_succeed(tnet_tls_socket_t* socket)
+{
+    if (!socket || socket->handshake_completed) {
+        return;
+    }
+    socket->handshake_started = tsk_true;
+    socket->handshake_completed = tsk_true;
+    _tnet_tls_socket_raise_event(socket, tnet_tls_socket_event_type_handshake_succeed);
+}
+
+static void _tnet_tls_socket_signal_handshake_failed(tnet_tls_socket_t* socket)
+{
+    if (!socket || socket->handshake_completed || socket->handshake_failed_notified) {
+        return;
+    }
+    socket->handshake_started = tsk_true;
+    socket->handshake_failed_notified = tsk_true;
+    _tnet_tls_socket_raise_event(socket, tnet_tls_socket_event_type_handshake_failed);
+}
+
+static void _tnet_tls_socket_sync_handshake_state(tnet_tls_socket_t* socket)
+{
+#if !HAVE_OPENSSL
+    (void)socket;
+#else
+    if (socket && socket->ssl && SSL_is_init_finished(socket->ssl)) {
+        _tnet_tls_socket_signal_handshake_succeed(socket);
+    }
+#endif
+}
+
+tnet_tls_socket_handle_t* tnet_tls_socket_create_ex(tnet_fd_t fd, struct ssl_ctx_st* ssl_ctx, const struct tnet_tls_options_s* options)
 {
 #if !HAVE_OPENSSL
     TSK_DEBUG_ERROR("OpenSSL not enabled");
@@ -70,17 +151,78 @@ tnet_tls_socket_handle_t* tnet_tls_socket_create(tnet_fd_t fd, struct ssl_ctx_st
     if((socket = tsk_object_new(tnet_tls_socket_def_t))) {
         socket->fd = fd;
         if(!(socket->ssl = SSL_new(ssl_ctx))) {
+            _tnet_tls_socket_set_error_from_openssl(socket, -1, "SSL_new failed");
             TSK_DEBUG_ERROR("SSL_new(CTX) failed [%s]", ERR_error_string(ERR_get_error(), tsk_null));
             TSK_OBJECT_SAFE_FREE(socket);
             return tsk_null;
         }
         if(SSL_set_fd(socket->ssl, socket->fd) != 1) {
+            _tnet_tls_socket_set_error_from_openssl(socket, -2, "SSL_set_fd failed");
             TSK_DEBUG_ERROR("SSL_set_fd(%d) failed [%s]", socket->fd, ERR_error_string(ERR_get_error(), tsk_null));
             TSK_OBJECT_SAFE_FREE(socket);
             return tsk_null;
         }
+        if (options) {
+            if (!tsk_strnullORempty(options->server_name)) {
+                if (SSL_set_tlsext_host_name(socket->ssl, options->server_name) != 1) {
+                    _tnet_tls_socket_set_error_from_openssl(socket, -3, "SSL_set_tlsext_host_name failed");
+                    TSK_OBJECT_SAFE_FREE(socket);
+                    return tsk_null;
+                }
+            }
+            if (options->verify_hostname) {
+                X509_VERIFY_PARAM* param = SSL_get0_param(socket->ssl);
+                if (tsk_strnullORempty(options->server_name)) {
+                    _tnet_tls_socket_set_error(socket, -4, "server_name is required when verify_hostname is enabled");
+                    TSK_OBJECT_SAFE_FREE(socket);
+                    return tsk_null;
+                }
+                if (!param || X509_VERIFY_PARAM_set1_host(param, options->server_name, 0) != 1) {
+                    _tnet_tls_socket_set_error_from_openssl(socket, -5, "X509_VERIFY_PARAM_set1_host failed");
+                    TSK_OBJECT_SAFE_FREE(socket);
+                    return tsk_null;
+                }
+            }
+        }
     }
     return socket;
+#endif
+}
+
+tnet_tls_socket_handle_t* tnet_tls_socket_create(tnet_fd_t fd, struct ssl_ctx_st* ssl_ctx)
+{
+    return tnet_tls_socket_create_ex(fd, ssl_ctx, tsk_null);
+}
+
+TINYNET_API int tnet_tls_socket_set_connect_state(tnet_tls_socket_handle_t* self)
+{
+#if !HAVE_OPENSSL
+    TSK_DEBUG_ERROR("You MUST enable OpenSSL");
+    return -200;
+#else
+    tnet_tls_socket_t* socket = self;
+    if (!socket || !socket->ssl) {
+        TSK_DEBUG_ERROR("Invalid parameter");
+        return -1;
+    }
+    SSL_set_connect_state(socket->ssl);
+    return 0;
+#endif
+}
+
+TINYNET_API int tnet_tls_socket_set_accept_state(tnet_tls_socket_handle_t* self)
+{
+#if !HAVE_OPENSSL
+    TSK_DEBUG_ERROR("You MUST enable OpenSSL");
+    return -200;
+#else
+    tnet_tls_socket_t* socket = self;
+    if (!socket || !socket->ssl) {
+        TSK_DEBUG_ERROR("Invalid parameter");
+        return -1;
+    }
+    SSL_set_accept_state(socket->ssl);
+    return 0;
 #endif
 }
 
@@ -98,18 +240,25 @@ int tnet_tls_socket_connect(tnet_tls_socket_handle_t* self)
         return -1;
     }
 
+    tsk_safeobj_lock(socket);
+    _tnet_tls_socket_signal_handshake_started(socket);
     if((ret = SSL_connect(socket->ssl)) != 1) {
         ret = SSL_get_error(socket->ssl, ret);
         if(ret == SSL_ERROR_WANT_WRITE || ret == SSL_ERROR_WANT_READ || ret == SSL_ERROR_SYSCALL) {
+            _tnet_tls_socket_sync_handshake_state(socket);
             ret = 0; /* up to the caller to check that the socket is writable and valid */
         }
         else {
+            _tnet_tls_socket_set_error_from_openssl(socket, ret, "SSL_connect failed");
+            _tnet_tls_socket_signal_handshake_failed(socket);
             TSK_DEBUG_ERROR("SSL_connect failed [%d, %s]", ret, ERR_error_string(ERR_get_error(), tsk_null));
         }
     }
     else {
+        _tnet_tls_socket_signal_handshake_succeed(socket);
         ret = 0;
     }
+    tsk_safeobj_unlock(socket);
 
     return ret;
 #endif
@@ -129,6 +278,8 @@ int tnet_tls_socket_accept(tnet_tls_socket_handle_t* self)
         return -1;
     }
 
+    tsk_safeobj_lock(socket);
+    _tnet_tls_socket_signal_handshake_started(socket);
     if((ret = SSL_accept(socket->ssl)) != 1) {
         ret = SSL_get_error(socket->ssl, ret);
         if(ret == SSL_ERROR_WANT_READ) {
@@ -150,6 +301,8 @@ int tnet_tls_socket_accept(tnet_tls_socket_handle_t* self)
                         }
                         else {
                             if(ret == SSL_ERROR_NONE) {
+                                _tnet_tls_socket_signal_handshake_succeed(socket);
+                                tsk_safeobj_unlock(socket);
                                 return 0;
                             }
                             break;
@@ -161,9 +314,14 @@ int tnet_tls_socket_accept(tnet_tls_socket_handle_t* self)
                 }
             }
         }
+        _tnet_tls_socket_set_error_from_openssl(socket, ret, "SSL_accept failed");
+        _tnet_tls_socket_signal_handshake_failed(socket);
         TSK_DEBUG_ERROR("SSL_accept() failed with error code [%d, %s]", ret, ERR_error_string(ERR_get_error(), tsk_null));
+        tsk_safeobj_unlock(socket);
         return -3;
     }
+    _tnet_tls_socket_signal_handshake_succeed(socket);
+    tsk_safeobj_unlock(socket);
 
     return 0;
 #endif
@@ -186,6 +344,9 @@ int tnet_tls_socket_write(tnet_tls_socket_handle_t* self, const void* data, tsk_
 
     /* Write */
     tsk_safeobj_lock(socket);
+    if (!socket->handshake_completed) {
+        _tnet_tls_socket_signal_handshake_started(socket);
+    }
     while(((ret = SSL_write(socket->ssl, data, (int)size)) <= 0) && try_again) {
         ret = SSL_get_error(socket->ssl, ret);
         want_read = (ret == SSL_ERROR_WANT_READ);
@@ -197,10 +358,17 @@ int tnet_tls_socket_write(tnet_tls_socket_handle_t* self, const void* data, tsk_
             }
         }
         else {
+            _tnet_tls_socket_set_error_from_openssl(socket, ret, "SSL_write failed");
+            if (!socket->handshake_completed) {
+                _tnet_tls_socket_signal_handshake_failed(socket);
+            }
             TSK_DEBUG_ERROR("SSL_write failed [%d, %s]", ret, ERR_error_string(ERR_get_error(), tsk_null));
             ret = -3;
             try_again = tsk_false;
         }
+    }
+    if (ret > 0) {
+        _tnet_tls_socket_sync_handshake_state(socket);
     }
     tsk_safeobj_unlock(socket);
 
@@ -228,22 +396,30 @@ int tnet_tls_socket_recv(tnet_tls_socket_handle_t* self, void** data, tsk_size_t
 
     tsk_safeobj_lock(socket);
 
-    *isEncrypted = SSL_is_init_finished(socket->ssl) ? tsk_false : tsk_true;
+    *isEncrypted = socket->handshake_completed ? tsk_false : tsk_true;
 
     /* SSL handshake has completed? */
     if(*isEncrypted) {
         char* buffer[1024];
+        _tnet_tls_socket_signal_handshake_started(socket);
         if((ret = SSL_read(socket->ssl, buffer, sizeof(buffer))) <= 0) {
             ret = SSL_get_error(socket->ssl, ret);
             if(ret == SSL_ERROR_WANT_WRITE || ret == SSL_ERROR_WANT_READ) {
+                _tnet_tls_socket_sync_handshake_state(socket);
+                *isEncrypted = socket->handshake_completed ? tsk_false : tsk_true;
                 ret = 0;
             }
             else {
+                _tnet_tls_socket_set_error_from_openssl(socket, ret, "SSL_read failed");
+                _tnet_tls_socket_signal_handshake_failed(socket);
                 TSK_DEBUG_ERROR("SSL_read failed [%d, %s]", ret, ERR_error_string(ERR_get_error(), tsk_null));
+                ret = -3;
             }
             *size = 0;
         }
         else {
+            _tnet_tls_socket_sync_handshake_state(socket);
+            *isEncrypted = socket->handshake_completed ? tsk_false : tsk_true;
             *size = ret;
             ret = 0;
         }
@@ -261,17 +437,23 @@ ssl_read:
                 goto ssl_read;
             }
         }
-        else if(SSL_ERROR_ZERO_RETURN) { /* connection closed: do nothing, the transport layer will be alerted. */
+        else if(ret == SSL_ERROR_ZERO_RETURN) { /* connection closed: do nothing, the transport layer will be alerted. */
             *size = 0;
             ret = 0;
             TSK_DEBUG_INFO("TLS connection closed.");
         }
         else {
+            _tnet_tls_socket_set_error_from_openssl(socket, ret, "SSL_read failed");
+            if (!socket->handshake_completed) {
+                _tnet_tls_socket_signal_handshake_failed(socket);
+                ret = -3;
+            }
             TSK_DEBUG_ERROR("SSL_read failed [%d, %s]", ret, ERR_error_string(ERR_get_error(), tsk_null));
         }
     }
     else if(ret >=0) {
         read += (tsk_size_t)ret;
+        _tnet_tls_socket_sync_handshake_state(socket);
 
         if((ret = SSL_pending(socket->ssl)) > 0) {
             void *ptr;
@@ -297,7 +479,46 @@ bail:
 #endif
 }
 
+TINYNET_API tsk_bool_t tnet_tls_socket_is_handshake_finished(const tnet_tls_socket_handle_t* self)
+{
+#if !HAVE_OPENSSL
+    (void)self;
+    return tsk_false;
+#else
+    const tnet_tls_socket_t* socket = self;
+    return socket ? socket->handshake_completed : tsk_false;
+#endif
+}
 
+TINYNET_API int tnet_tls_socket_set_callback(tnet_tls_socket_handle_t* handle, const void* usrdata, tnet_tls_socket_cb_f func)
+{
+    tnet_tls_socket_t* socket = handle;
+    if (!socket) {
+        TSK_DEBUG_ERROR("Invalid parameter");
+        return -1;
+    }
+    socket->cb.usrdata = usrdata;
+    socket->cb.func = func;
+    return 0;
+}
+
+TINYNET_API tnet_fd_t tnet_tls_socket_get_fd(const tnet_tls_socket_handle_t* self)
+{
+    const tnet_tls_socket_t* socket = self;
+    return socket ? socket->fd : TNET_INVALID_FD;
+}
+
+TINYNET_API const char* tnet_tls_socket_get_last_error(const tnet_tls_socket_handle_t* self)
+{
+    const tnet_tls_socket_t* socket = self;
+    return socket ? socket->last_error : tsk_null;
+}
+
+TINYNET_API int tnet_tls_socket_get_last_error_code(const tnet_tls_socket_handle_t* self)
+{
+    const tnet_tls_socket_t* socket = self;
+    return socket ? socket->last_error_code : 0;
+}
 
 
 //=================================================================================================
@@ -307,6 +528,13 @@ static tsk_object_t* tnet_tls_socket_ctor(tsk_object_t * self, va_list * app)
 {
     tnet_tls_socket_t *socket = self;
     if(socket) {
+        socket->last_error_code = 0;
+        socket->last_error = tsk_null;
+        socket->handshake_started = tsk_false;
+        socket->handshake_completed = tsk_false;
+        socket->handshake_failed_notified = tsk_false;
+        socket->cb.usrdata = tsk_null;
+        socket->cb.func = tsk_null;
         tsk_safeobj_init(socket);
     }
     return self;
@@ -322,6 +550,7 @@ static tsk_object_t* tnet_tls_socket_dtor(tsk_object_t * self)
             SSL_free(socket->ssl);
         }
 #endif
+        TSK_FREE(socket->last_error);
         tsk_safeobj_deinit(socket);
     }
     return self;
@@ -334,5 +563,3 @@ static const tsk_object_def_t tnet_tls_socket_def_s = {
     tsk_null,
 };
 const tsk_object_def_t *tnet_tls_socket_def_t = &tnet_tls_socket_def_s;
-
-

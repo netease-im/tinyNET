@@ -62,6 +62,7 @@ transport_context_t;
 static transport_socket_xt* getSocket(transport_context_t *context, tnet_fd_t fd);
 static int addSocket(tnet_fd_t fd, tnet_socket_type_t type, tnet_transport_t *transport, tsk_bool_t take_ownership, tsk_bool_t is_client, tnet_tls_socket_handle_t* tlsHandle);
 static int removeSocket(int index, transport_context_t *context);
+extern int tnet_transport_tls_set_socket_callback(tnet_transport_t *transport, tnet_tls_socket_handle_t* handle);
 
 /* Checks if socket is connected */
 int tnet_transport_isconnected(const tnet_transport_handle_t *handle, tnet_fd_t fd)
@@ -371,8 +372,18 @@ static int addSocket(tnet_fd_t fd, tnet_socket_type_t type, tnet_transport_t *tr
             }
             else {
 #if HAVE_OPENSSL
-                sock->tlshandle = tnet_tls_socket_create(sock->fd, is_client ? transport->tls.ctx_client : transport->tls.ctx_server);
+                tnet_tls_options_t tls_options = { transport->tls.ca, transport->tls.pbk, transport->tls.pvk, transport->tls.verify, transport->tls.verify_hostname, transport->tls.server_name };
+                sock->tlshandle = tnet_tls_socket_create_ex(sock->fd, is_client ? transport->tls.ctx_client : transport->tls.ctx_server, &tls_options);
 #endif
+            }
+            if (sock->tlshandle) {
+                if (is_client) {
+                    tnet_tls_socket_set_connect_state(sock->tlshandle);
+                }
+                else {
+                    tnet_tls_socket_set_accept_state(sock->tlshandle);
+                }
+                tnet_transport_tls_set_socket_callback(transport, sock->tlshandle);
             }
         }
 
@@ -692,7 +703,8 @@ void* TSK_STDCALL tnet_transport_mainthread(void *param)
             if (active_socket->tlshandle) {
                 int isEncrypted;
                 tsk_size_t len = wsaBuffer.len;
-                if (!(ret = tnet_tls_socket_recv(active_socket->tlshandle, &wsaBuffer.buf, &len, &isEncrypted))) {
+                ret = tnet_tls_socket_recv(active_socket->tlshandle, &wsaBuffer.buf, &len, &isEncrypted);
+                if (!ret) {
                     if (isEncrypted) {
                         TSK_FREE(wsaBuffer.buf);
                         goto done;
@@ -832,4 +844,3 @@ static const tsk_object_def_t tnet_transport_context_def_s = {
 };
 const tsk_object_def_t *tnet_transport_context_def_t = &tnet_transport_context_def_s;
 #endif /* TNET_UNDER_WINDOWS */
-
