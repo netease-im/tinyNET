@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.18)
 project(tinynet)
 
 find_package(tinysak REQUIRED)
-find_package(openssl REQUIRED)
+find_package(OpenSSL REQUIRED)
 
 add_definitions(-DTINYNET_IMPORTS_IGNORE)
 add_definitions(-DTINYSAK_IMPORTS_IGNORE)
