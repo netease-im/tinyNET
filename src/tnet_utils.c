@@ -1995,8 +1995,18 @@ int tnet_sockfd_connectto(tnet_fd_t fd, const struct sockaddr_storage *to)
     int status = -1;
 
 #if TNET_UNDER_WINDOWS
+    int name_len;
 
-    if ((status = WSAConnect(fd, (LPSOCKADDR)to, sizeof(*to), NULL, NULL, NULL, NULL)) == SOCKET_ERROR) {
+    if (to->ss_family != AF_INET && to->ss_family != AF_INET6) {
+        status = WSAEAFNOSUPPORT;
+        WSASetLastError(status);
+        TSK_DEBUG_ERROR("Unsupported address family: %d", to->ss_family);
+        return status;
+    }
+    /* Some third-party Winsock providers require the family-specific address length. */
+    name_len = (int)tnet_get_sockaddr_size((const struct sockaddr*)to);
+
+    if ((status = WSAConnect(fd, (LPSOCKADDR)to, name_len, NULL, NULL, NULL, NULL)) == SOCKET_ERROR) {
         status = WSAGetLastError();
         if (status == TNET_ERROR_WOULDBLOCK || status == TNET_ERROR_ISCONN || status == TNET_ERROR_INTR || status == TNET_ERROR_INPROGRESS) {
             TSK_DEBUG_WARN("TNET_ERROR_WOULDBLOCK/TNET_ERROR_ISCONN/TNET_ERROR_INTR/TNET_ERROR_INPROGRESS  -> you should use tnet_sockfd_waitUntilWritable() before trying to send data");
