@@ -1921,9 +1921,17 @@ int tnet_sockfd_recvfrom(tnet_fd_t fd, void* buf, tsk_size_t size, int flags, st
  */
 tsk_size_t tnet_sockfd_send(tnet_fd_t fd, const void* buf, tsk_size_t size, int flags)
 {
+    return tnet_sockfd_send_2(fd, buf, size, flags, tsk_null);
+}
+
+tsk_size_t tnet_sockfd_send_2(tnet_fd_t fd, const void* buf, tsk_size_t size, int flags, int* socket_error)
+{
     int ret = -1;
     tsk_size_t sent = 0;
 
+    if (socket_error) {
+        *socket_error = 0;
+    }
     if (fd == TNET_INVALID_FD) {
         TSK_DEBUG_ERROR("Using invalid FD to send data.");
         goto bail;
@@ -1931,8 +1939,12 @@ tsk_size_t tnet_sockfd_send(tnet_fd_t fd, const void* buf, tsk_size_t size, int 
 
     while (sent < size) {
         if ((ret = send(fd, (((const char*)buf) + sent), (int)(size - sent), flags)) <= 0) {
-            if (tnet_geterrno() == TNET_ERROR_WOULDBLOCK) {
+            int error = ret < 0 ? tnet_geterrno() : 0;
+            if (error == TNET_ERROR_WOULDBLOCK) {
                 if ((ret = tnet_sockfd_waitUntilWritable(fd, TNET_CONNECT_TIMEOUT))) {
+                    if (socket_error) {
+                        *socket_error = error;
+                    }
                     break;
                 }
                 else {
@@ -1940,6 +1952,9 @@ tsk_size_t tnet_sockfd_send(tnet_fd_t fd, const void* buf, tsk_size_t size, int 
                 }
             }
             else {
+                if (socket_error) {
+                    *socket_error = error;
+                }
                 TNET_PRINT_LAST_ERROR("send failed");
                 // Under Windows XP if WSAGetLastError()==WSAEINTR then try to disable both the ICS and the Firewall
                 // More info about How to disable the ISC: http://support.microsoft.com/?scid=kb%3Ben-us%3B230112&x=6&y=11

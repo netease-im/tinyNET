@@ -232,13 +232,21 @@ int tnet_transport_remove_socket(const tnet_transport_handle_t *handle, tnet_fd_
 */
 tsk_size_t tnet_transport_send(const tnet_transport_handle_t *handle, tnet_fd_t from, const void* buf, tsk_size_t size)
 {
+    return tnet_transport_send_2(handle, from, buf, size, tsk_null);
+}
+
+tsk_size_t tnet_transport_send_2(const tnet_transport_handle_t *handle, tnet_fd_t from, const void* buf, tsk_size_t size, int* socket_error)
+{
     tnet_transport_t *transport = (tnet_transport_t*)handle;
     int ret = -1;
     tsk_size_t sent = 0;
 
+    if (socket_error) {
+        *socket_error = 0;
+    }
     if (!transport) {
         TSK_DEBUG_ERROR("Invalid transport handle.");
-        goto bail;
+        return 0;
     }
 
     while (sent < size) {
@@ -272,8 +280,11 @@ try_again:
                 }
                 else {
                     TNET_PRINT_LAST_ERROR("WSASend have failed.");
-                    goto bail;
                 }
+                if (socket_error) {
+                    *socket_error = ret;
+                }
+                goto bail;
             }
             else {
                 sent += numberOfBytesSent;
@@ -649,7 +660,8 @@ void* TSK_STDCALL tnet_transport_mainthread(void *param)
             if (networkEvents.iErrorCode[FD_CONNECT_BIT]) {
                 tnet_fd_t fd = active_socket->fd;
                 TSK_RUNNABLE_ENQUEUE(transport, event_error, transport->callback_data, fd);
-                tnet_transport_remove_socket(transport, &fd);
+                removeSocket(index, context);
+                tnet_transport_enqueue_error(transport, event_removed, fd, networkEvents.iErrorCode[FD_CONNECT_BIT]);
                 TNET_PRINT_LAST_ERROR("CONNECT FAILED.");
                 goto done;
             }
@@ -674,6 +686,12 @@ void* TSK_STDCALL tnet_transport_mainthread(void *param)
             }
 
             if (networkEvents.iErrorCode[FD_READ_BIT]) {
+                if (!active_socket->tlshandle && TNET_SOCKET_TYPE_IS_STREAM(transport->master->type)) {
+                    tnet_fd_t fd = active_socket->fd;
+                    removeSocket(index, context);
+                    tnet_transport_enqueue_error(transport, event_closed, fd, networkEvents.iErrorCode[FD_READ_BIT]);
+                    goto done;
+                }
                 TSK_RUNNABLE_ENQUEUE(transport, event_error, transport->callback_data, active_socket->fd);
                 TNET_PRINT_LAST_ERROR("READ FAILED.");
                 goto done;
@@ -739,9 +757,14 @@ void* TSK_STDCALL tnet_transport_mainthread(void *param)
                     goto done; // ignore and retry.
                 }
                 else {
+                    tnet_fd_t fd = active_socket->fd;
+                    tsk_bool_t report_socket_error = !active_socket->tlshandle && TNET_SOCKET_TYPE_IS_STREAM(transport->master->type);
                     TSK_FREE(wsaBuffer.buf);
 
                     removeSocket(index, context);
+                    if (report_socket_error) {
+                        tnet_transport_enqueue_error(transport, event_closed, fd, ret);
+                    }
                     TNET_PRINT_LAST_ERROR("WSARecv have failed.");
                     goto done;
                 }
@@ -767,6 +790,12 @@ FD_READ_DONE:
             TSK_DEBUG_INFO("NETWORK EVENT FOR SERVER [%s] -- FD_WRITE", transport->description);
 
             if (networkEvents.iErrorCode[FD_WRITE_BIT]) {
+                if (!active_socket->tlshandle && TNET_SOCKET_TYPE_IS_STREAM(transport->master->type)) {
+                    tnet_fd_t fd = active_socket->fd;
+                    removeSocket(index, context);
+                    tnet_transport_enqueue_error(transport, event_closed, fd, networkEvents.iErrorCode[FD_WRITE_BIT]);
+                    goto done;
+                }
                 TSK_RUNNABLE_ENQUEUE(transport, event_error, transport->callback_data, active_socket->fd);
                 TNET_PRINT_LAST_ERROR("WRITE FAILED.");
                 goto done;
@@ -779,7 +808,7 @@ FD_READ_DONE:
         if (networkEvents.lNetworkEvents & FD_CLOSE) {
             TSK_DEBUG_INFO("NETWORK EVENT FOR SERVER [%s] -- FD_CLOSE", transport->description);
 
-            TSK_RUNNABLE_ENQUEUE(transport, event_closed, transport->callback_data, active_socket->fd);
+            tnet_transport_enqueue_error(transport, event_closed, active_socket->fd, networkEvents.iErrorCode[FD_CLOSE_BIT]);
             removeSocket(index, context);
         }
 

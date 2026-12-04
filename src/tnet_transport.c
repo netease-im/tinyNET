@@ -228,6 +228,15 @@ tnet_transport_event_t* tnet_transport_event_create(tnet_transport_event_type_t 
     return tsk_object_new(tnet_transport_event_def_t, type, callback_data, fd);
 }
 
+void tnet_transport_enqueue_error(tnet_transport_t* transport, tnet_transport_event_type_t type, tnet_fd_t fd, int socket_error)
+{
+    tnet_transport_event_t* event = tnet_transport_event_create(type, transport->callback_data, fd);
+    if (event) {
+        event->error_code = socket_error;
+        TSK_RUNNABLE_ENQUEUE_OBJECT_SAFE(TSK_RUNNABLE(transport), event);
+    }
+}
+
 int tnet_transport_tls_set_options(tnet_transport_handle_t *handle, const tnet_tls_options_t* options)
 {
     tnet_transport_t *transport = handle;
@@ -796,6 +805,11 @@ tnet_fd_t tnet_transport_connectto(const tnet_transport_handle_t *handle, const 
 
 tnet_fd_t tnet_transport_connectto_3(const tnet_transport_handle_t *handle, struct tnet_socket_s* socket, const char* host, tnet_port_t port, tnet_socket_type_t type)
 {
+    return tnet_transport_connectto_4(handle, socket, host, port, type, tsk_null);
+}
+
+tnet_fd_t tnet_transport_connectto_4(const tnet_transport_handle_t *handle, struct tnet_socket_s* socket, const char* host, tnet_port_t port, tnet_socket_type_t type, int* socket_error)
+{
     tnet_transport_t *transport = (tnet_transport_t*)handle;
     struct sockaddr_storage to;
     int status = -1;
@@ -808,6 +822,9 @@ tnet_fd_t tnet_transport_connectto_3(const tnet_transport_handle_t *handle, stru
     tnet_socket_type_t to_type = type;
     tnet_proxyinfo_t* proxy_info = tsk_null;
 
+    if (socket_error) {
+        *socket_error = 0;
+    }
     if (!transport || !transport->master) {
         TSK_DEBUG_ERROR("Invalid transport handle");
         goto bail;
@@ -883,6 +900,9 @@ tnet_fd_t tnet_transport_connectto_3(const tnet_transport_handle_t *handle, stru
     }
 
     if ((status = tnet_sockfd_connectto(fd, (const struct sockaddr_storage *)&to))) {
+        if (socket_error) {
+            *socket_error = status;
+        }
         if (fd != transport->master->fd) {
             tnet_sockfd_close(&fd);
         }

@@ -209,12 +209,20 @@ int tnet_transport_remove_socket(const tnet_transport_handle_t *handle, tnet_fd_
 
 tsk_size_t tnet_transport_send(const tnet_transport_handle_t *handle, tnet_fd_t from, const void* buf, tsk_size_t size)
 {
+    return tnet_transport_send_2(handle, from, buf, size, tsk_null);
+}
+
+tsk_size_t tnet_transport_send_2(const tnet_transport_handle_t *handle, tnet_fd_t from, const void* buf, tsk_size_t size, int* socket_error)
+{
     tnet_transport_t *transport = (tnet_transport_t*)handle;
     int numberOfBytesSent = 0;
 
+    if (socket_error) {
+        *socket_error = 0;
+    }
     if(!transport) {
         TSK_DEBUG_ERROR("Invalid transport handle.");
-        goto bail;
+        return 0;
     }
 
     if(transport->tls.enabled) {
@@ -229,7 +237,7 @@ tsk_size_t tnet_transport_send(const tnet_transport_handle_t *handle, tnet_fd_t 
             goto bail;
         }
     }
-    else if((numberOfBytesSent = tnet_sockfd_send(from, buf, size, 0)) <= 0) {
+    else if((numberOfBytesSent = tnet_sockfd_send_2(from, buf, size, 0, socket_error)) <= 0) {
         TNET_PRINT_LAST_ERROR("send have failed.");
 
         //tnet_sockfd_close(&from);
@@ -649,6 +657,26 @@ void *tnet_transport_mainthread(void *param)
             /* Get active event and socket */
             active_socket = context->sockets[i];
 
+            // Read a pending socket error before POLLIN/POLLHUP can remove the descriptor.
+            if (is_stream && !active_socket->tlshandle &&
+                ((context->ufds[i].revents & (TNET_POLLERR | TNET_POLLHUP)) ||
+                 (!active_socket->connected && (context->ufds[i].revents & TNET_POLLOUT)))) {
+                int socket_error = 0;
+                socklen_t error_len = sizeof(socket_error);
+                if (getsockopt(active_socket->fd, SOL_SOCKET, SO_ERROR, &socket_error, &error_len) < 0) {
+                    socket_error = tnet_geterrno();
+                }
+                if (socket_error) {
+                    fd = active_socket->fd;
+                    if (!active_socket->connected) {
+                        TSK_RUNNABLE_ENQUEUE(transport, event_error, transport->callback_data, fd);
+                    }
+                    removeSocket(i, context);
+                    tnet_transport_enqueue_error(transport, event_closed, fd, socket_error);
+                    continue;
+                }
+            }
+
             /*================== POLLIN ==================*/
             if(context->ufds[i].revents & TNET_POLLIN) {
                 tsk_size_t len = 0;
@@ -760,7 +788,7 @@ void *tnet_transport_mainthread(void *param)
                 }
                 else {
                     if (is_stream) {
-                        ret = tnet_sockfd_recv(active_socket->fd, buffer, len, 0);
+                        ret = (int)recv(active_socket->fd, buffer, len, 0);
                     }
                     else {
                         ret = tnet_sockfd_recvfrom(active_socket->fd, buffer, len, 0, (struct sockaddr*)&remote_addr);
@@ -768,15 +796,20 @@ void *tnet_transport_mainthread(void *param)
                 }
 
                 if(ret < 0) {
-                    TSK_FREE(buffer);
                     status = tnet_geterrno();
+                    TSK_FREE(buffer);
                     // do not remove the socket for i/o pending errors
                     if (status == TNET_ERROR_WOULDBLOCK || status == TNET_ERROR_INPROGRESS || status == TNET_ERROR_EAGAIN) {
                         TSK_DEBUG_WARN("recv returned error code:%d", status);
                     }
                     else {
+                        fd = active_socket->fd;
+                        if (is_stream && !active_socket->tlshandle) {
+                            tnet_transport_enqueue_error(transport, event_closed, fd, status);
+                        }
                         TNET_PRINT_LAST_ERROR("recv/recvfrom have failed");
                         removeSocket(i, context);
+                        continue;
                     }
                     goto TNET_POLLIN_DONE;
                 }
