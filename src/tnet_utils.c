@@ -1921,10 +1921,10 @@ int tnet_sockfd_recvfrom(tnet_fd_t fd, void* buf, tsk_size_t size, int flags, st
  */
 tsk_size_t tnet_sockfd_send(tnet_fd_t fd, const void* buf, tsk_size_t size, int flags)
 {
-    return tnet_sockfd_send_with_error(fd, buf, size, flags, tsk_null);
+    return tnet_sockfd_send_2(fd, buf, size, flags, tsk_null);
 }
 
-tsk_size_t tnet_sockfd_send_with_error(tnet_fd_t fd, const void* buf, tsk_size_t size, int flags, int* socket_error)
+tsk_size_t tnet_sockfd_send_2(tnet_fd_t fd, const void* buf, tsk_size_t size, int flags, int* socket_error)
 {
     int ret = -1;
     tsk_size_t sent = 0;

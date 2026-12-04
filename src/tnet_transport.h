@@ -104,9 +104,9 @@ TINYNET_API int tnet_transport_remove_socket(const tnet_transport_handle_t *hand
 TINYNET_API tnet_fd_t tnet_transport_connectto(const tnet_transport_handle_t *handle, const char* host, tnet_port_t port, tnet_socket_type_t type);
 #define tnet_transport_connectto_2(handle, host, port) tnet_transport_connectto(handle, host, port, tnet_transport_get_type(handle))
 TINYNET_API tnet_fd_t tnet_transport_connectto_3(const tnet_transport_handle_t *handle, struct tnet_socket_s* socket, const char* host, tnet_port_t port, tnet_socket_type_t type);
-TINYNET_API tnet_fd_t tnet_transport_connectto_with_error(const tnet_transport_handle_t *handle, struct tnet_socket_s* socket, const char* host, tnet_port_t port, tnet_socket_type_t type, int* socket_error);
+TINYNET_API tnet_fd_t tnet_transport_connectto_4(const tnet_transport_handle_t *handle, struct tnet_socket_s* socket, const char* host, tnet_port_t port, tnet_socket_type_t type, int* socket_error);
 TINYNET_API tsk_size_t tnet_transport_send(const tnet_transport_handle_t *handle, tnet_fd_t from, const void* buf, tsk_size_t size);
-TINYNET_API tsk_size_t tnet_transport_send_with_error(const tnet_transport_handle_t *handle, tnet_fd_t from, const void* buf, tsk_size_t size, int* socket_error);
+TINYNET_API tsk_size_t tnet_transport_send_2(const tnet_transport_handle_t *handle, tnet_fd_t from, const void* buf, tsk_size_t size, int* socket_error);
 TINYNET_API tsk_size_t tnet_transport_sendto(const tnet_transport_handle_t *handle, tnet_fd_t from, const struct sockaddr *to, const void* buf, tsk_size_t size);
 
 TINYNET_API int tnet_transport_set_callback(const tnet_transport_handle_t *handle, tnet_transport_cb_f callback, const void* callback_data);

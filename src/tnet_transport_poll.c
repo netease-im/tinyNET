@@ -209,10 +209,10 @@ int tnet_transport_remove_socket(const tnet_transport_handle_t *handle, tnet_fd_
 
 tsk_size_t tnet_transport_send(const tnet_transport_handle_t *handle, tnet_fd_t from, const void* buf, tsk_size_t size)
 {
-    return tnet_transport_send_with_error(handle, from, buf, size, tsk_null);
+    return tnet_transport_send_2(handle, from, buf, size, tsk_null);
 }
 
-tsk_size_t tnet_transport_send_with_error(const tnet_transport_handle_t *handle, tnet_fd_t from, const void* buf, tsk_size_t size, int* socket_error)
+tsk_size_t tnet_transport_send_2(const tnet_transport_handle_t *handle, tnet_fd_t from, const void* buf, tsk_size_t size, int* socket_error)
 {
     tnet_transport_t *transport = (tnet_transport_t*)handle;
     int numberOfBytesSent = 0;
@@ -237,7 +237,7 @@ tsk_size_t tnet_transport_send_with_error(const tnet_transport_handle_t *handle,
             goto bail;
         }
     }
-    else if((numberOfBytesSent = tnet_sockfd_send_with_error(from, buf, size, 0, socket_error)) <= 0) {
+    else if((numberOfBytesSent = tnet_sockfd_send_2(from, buf, size, 0, socket_error)) <= 0) {
         TNET_PRINT_LAST_ERROR("send have failed.");
 
         //tnet_sockfd_close(&from);

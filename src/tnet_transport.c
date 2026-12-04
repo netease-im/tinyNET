@@ -805,10 +805,10 @@ tnet_fd_t tnet_transport_connectto(const tnet_transport_handle_t *handle, const 
 
 tnet_fd_t tnet_transport_connectto_3(const tnet_transport_handle_t *handle, struct tnet_socket_s* socket, const char* host, tnet_port_t port, tnet_socket_type_t type)
 {
-    return tnet_transport_connectto_with_error(handle, socket, host, port, type, tsk_null);
+    return tnet_transport_connectto_4(handle, socket, host, port, type, tsk_null);
 }
 
-tnet_fd_t tnet_transport_connectto_with_error(const tnet_transport_handle_t *handle, struct tnet_socket_s* socket, const char* host, tnet_port_t port, tnet_socket_type_t type, int* socket_error)
+tnet_fd_t tnet_transport_connectto_4(const tnet_transport_handle_t *handle, struct tnet_socket_s* socket, const char* host, tnet_port_t port, tnet_socket_type_t type, int* socket_error)
 {
     tnet_transport_t *transport = (tnet_transport_t*)handle;
     struct sockaddr_storage to;
