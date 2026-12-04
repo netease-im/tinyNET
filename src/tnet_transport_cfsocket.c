@@ -440,13 +440,21 @@ int tnet_transport_remove_socket(const tnet_transport_handle_t *handle, tnet_fd_
 
 tsk_size_t tnet_transport_send(const tnet_transport_handle_t *handle, tnet_fd_t from, const void* buf, tsk_size_t size)
 {
+    return tnet_transport_send_with_error(handle, from, buf, size, tsk_null);
+}
+
+tsk_size_t tnet_transport_send_with_error(const tnet_transport_handle_t *handle, tnet_fd_t from, const void* buf, tsk_size_t size, int* socket_error)
+{
     tnet_transport_t *transport = (tnet_transport_t*)handle;
     transport_context_t *context;
     int numberOfBytesSent = 0;
 
+    if (socket_error) {
+        *socket_error = 0;
+    }
     if (!transport) {
         TSK_DEBUG_ERROR("Invalid transport handle.");
-        goto bail;
+        return 0;
     }
 
     context = (transport_context_t*)transport->context;
@@ -508,6 +516,10 @@ tsk_size_t tnet_transport_send(const tnet_transport_handle_t *handle, tnet_fd_t 
             to_send = (int)TSK_MIN(max_size_to_send, (size - numberOfBytesSent));
         }
         if(sent < 0) {
+            CFStreamError error = CFWriteStreamGetError(sock->cf_write_stream);
+            if (socket_error && error.domain == kCFStreamErrorDomainPOSIX) {
+                *socket_error = error.error;
+            }
             TNET_PRINT_LAST_ERROR("Send have failed");
             tsk_safeobj_unlock(context);
             goto bail;
@@ -517,6 +529,9 @@ tsk_size_t tnet_transport_send(const tnet_transport_handle_t *handle, tnet_fd_t 
         /* For non-stream sockets, unlock before blocking send() call */
         tsk_safeobj_unlock(context);
         if ((numberOfBytesSent = (int)send(from, buf, size, 0)) < size) {
+            if (socket_error && numberOfBytesSent < 0) {
+                *socket_error = tnet_geterrno();
+            }
             TNET_PRINT_LAST_ERROR("Send have failed");
             goto bail;
         }
