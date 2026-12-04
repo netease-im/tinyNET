@@ -669,7 +669,7 @@ void *tnet_transport_mainthread(void *param)
                 if (socket_error) {
                     fd = active_socket->fd;
                     if (!active_socket->connected) {
-                        TSK_RUNNABLE_ENQUEUE(transport, event_error, transport->callback_data, fd);
+                        tnet_transport_enqueue_error(transport, event_error, fd, socket_error);
                     }
                     removeSocket(i, context);
                     tnet_transport_enqueue_error(transport, event_closed, fd, socket_error);

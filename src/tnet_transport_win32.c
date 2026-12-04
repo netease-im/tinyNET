@@ -659,7 +659,7 @@ void* TSK_STDCALL tnet_transport_mainthread(void *param)
 
             if (networkEvents.iErrorCode[FD_CONNECT_BIT]) {
                 tnet_fd_t fd = active_socket->fd;
-                TSK_RUNNABLE_ENQUEUE(transport, event_error, transport->callback_data, fd);
+                tnet_transport_enqueue_error(transport, event_error, fd, networkEvents.iErrorCode[FD_CONNECT_BIT]);
                 removeSocket(index, context);
                 tnet_transport_enqueue_error(transport, event_removed, fd, networkEvents.iErrorCode[FD_CONNECT_BIT]);
                 TNET_PRINT_LAST_ERROR("CONNECT FAILED.");
